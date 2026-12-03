@@ -21,25 +21,32 @@ Keep full API IDs, page counts, HTTP details, timestamps, and diagnostics in the
 
 Use the bundled `scripts/ctm_api.py` helper for every CTM API request. It supports Python 3.9+ on macOS/Linux with no third-party packages. This is a local Claude Code workflow; a cloud chat session or container cannot automatically access a file on the customer's computer.
 
-The only credential source is `~/.config/ctm-target-numbers/config.json`, where `~` is the home directory of the OS user running the helper. The helper reads it afresh on every invocation. Do not use Keychain, environment-variable discovery, MCP tokens, `~/.ctm/env`, or aliases such as `ctm_12345`. Do not fall back to another credential source.
+Choose one credential path for the run. Read [customer setup](references/customer-setup.md) for the complete contract.
 
-For first use, direct the customer to [customer setup](references/customer-setup.md). They must run setup themselves in an interactive terminal. Do not ask them to paste credentials into chat or run setup on their behalf. The config contains plaintext API credentials protected by owner-only file permissions; if their organization prohibits this storage method, stop and arrange an approved integration rather than quietly substituting another source.
+- **Existing method (Path A):** If the customer already has a documented, approved way to provide credentials, reuse it to launch the helper with the environment variables below. Do not require setup, migrate their secrets, or create a local config file. Use `--credentials-source env` on every helper invocation.
+- **Guided setup (Path B):** If the customer needs storage, have them run the interactive setup themselves. The default source is `file`, reading `~/.config/ctm-target-numbers/config.json`. This remains compatible with existing installations.
 
-Do not read, print, search, or attach the config file with assistant tools. Invoke the helper, which keeps credentials inside its own process. If a permission or security policy blocks the helper or file access, stop and explain the required permission. Do not bypass a denial by switching tools, interpreters, or credential sources.
+For Path A, require `CTM_ACCOUNT_ID`, `CTM_REGION` (US, CA, or E164), and exactly one authentication representation: `CTM_API_KEY` plus `CTM_API_SECRET`, or `CTM_AUTHORIZATION` containing the complete `Basic <base64(key:secret)>` header. A bare API key, bare base64 token, or credential label is insufficient. The helper preserves complete Basic headers without double encoding. Empty or conflicting credential representations fail closed.
+
+The existing provider can be a documented wrapper, secret-manager launcher, or inherited environment. Ask only for the non-secret invocation/mapping if it is not documented. Do not guess provider commands, enumerate secret stores, print environment variables, retrieve secrets into chat, or paste secrets into command arguments. Custom variable names must be mapped inside the customer's existing provider/wrapper. The helper does not discover Keychain items, parse arbitrary dotenv files, or extract tokens from MCP connectors.
 
 Run from the installed skill directory (or use the helper's absolute path):
 
 ```bash
+# Path A: run through the existing provider if it injects credentials per command.
+python3 scripts/ctm_api.py --credentials-source env check
+
+# Path B: use the configured local file.
 python3 scripts/ctm_api.py check
 ```
 
-This performs read-only calls and returns the configured account ID and region. If the user named an account, enforce it before any network call:
+These checks return only account, region, and access status, not credentials. If the user supplied an account ID, also pass `--account-id` before the subcommand to enforce an exact match before any API call. Pin that returned account for subsequent commands and keep the same credential source and provider invocation throughout the run. Examples below omit the source flag for file mode; for Path A, add `--credentials-source env` before `check`, `list`, `show`, or `add` every time.
 
-```bash
-python3 scripts/ctm_api.py --account-id 12345 check
-```
+Environment mode never reads, writes, or falls back to the config file. File mode ignores environment credentials. Do not silently change sources on failure. If an explicit source is missing or invalid, report the precise prerequisite and stop. If the customer's existing interface cannot securely supply these values, explain the required adapter instead of claiming it works automatically.
 
-Use the same `--account-id` on subsequent helper commands. Replace example account IDs with the requested or configured account. Never change the config to satisfy a mismatched request. No app restart is needed after setup, provided setup and the helper run as the same OS user in the same environment.
+Do not read or print credential files with assistant tools. The helper keeps credentials in its process. If a security policy blocks the helper, provider, or file access, stop and follow the normal approval process; changing credential sources is not a way around a denial.
+
+For Path B, setup creates a plaintext file with owner-only permissions. The customer must enter secrets themselves in a terminal. For Path A, no duplicate credential storage is created. Both paths must run in the environment where their credential source is available. A running Claude process does not acquire environment variables later exported in a different terminal; invoke the approved provider for each helper call or launch a new session from the prepared environment. File changes are read on each invocation and require no app restart.
 
 ## Inputs and authorization
 
@@ -47,10 +54,10 @@ Obtain:
 
 - Use the single account ID returned by the helper's check. The user may omit it. If supplied in a prompt or CSV, it must match the configured account; reject a mismatch or mixed-account batch.
 - Tracking-number/target-number pairs, provided individually or as a table/CSV with `account_id,tracking_number,target_number` columns. A single explicitly supplied account may apply to all rows.
-- Use the region saved during setup. US and CA allow NANP national input. E164 mode requires explicit international input; do not infer country from punctuation. Ask only if the input conflicts with the configured region.
-- A successful helper connection check. If setup is missing, provide the exact setup command and stop until the customer completes it.
+- Use the region returned by the selected credential source. US and CA allow NANP national input. E164 mode requires explicit international input; do not infer country from punctuation. Ask only if the input conflicts with the configured region.
+- A successful helper connection check. If credentials are missing, resolve the selected path: request the existing provider invocation for Path A, or direct the customer to interactive setup for Path B.
 
-Keep phone numbers as strings, including leading zeros and `+`. Do not put credentials in the skill, reports, source files, logs, command history, or generated examples. Do not request that the user paste secrets into chat; direct the customer to the bundled setup command if absent. Disable verbose HTTP tracing. Never forward credentials to a different host or follow redirects automatically.
+Keep phone numbers as strings, including leading zeros and `+`. Do not put credentials in the skill, reports, source files, logs, command history, or generated examples. Do not request that the user paste secrets into chat; resolve the selected credential path if absent; do not require duplicate storage. Disable verbose HTTP tracing. Never forward credentials to a different host or follow redirects automatically.
 
 Treat a request to add/update the supplied mappings as authorization to execute after validation. A request to reconcile, preview, or dry-run authorizes GET requests only. Do not ask for repeated approval for an already authorized add operation. Creating this skill does not authorize running it against a live account.
 
@@ -142,11 +149,11 @@ For batches, return a compact result table and counts for added/verified, alread
 
 ## Missing credentials or access
 
-For missing configuration, tell the customer: “Run `python3 scripts/ctm_api.py setup --account-id YOUR_ACCOUNT_ID --region US` from the skill folder in your terminal, then run `python3 scripts/ctm_api.py check`. Enter the API key and secret only at the hidden terminal prompts.” Use CA or E164 when appropriate.
+For Path A, ask the customer to ensure their existing provider supplies `CTM_ACCOUNT_ID`, `CTM_REGION`, and the chosen authentication representation to the helper's process. Ask for provider command names or variable mappings only, never secret values. Do not suggest a file or Keychain search after an environment failure.
 
-If setup succeeds but check cannot find the file, explain that both commands must run under the same OS user and in the same machine/container. Do not search other home directories, recommend restarting the desktop app, or inspect unrelated stores.
+For Path B, tell the customer to run `python3 scripts/ctm_api.py setup --account-id YOUR_ACCOUNT_ID --region US` themselves in the skill folder, then run `python3 scripts/ctm_api.py check`. Use CA or E164 when appropriate. Setup and the helper must run as the same OS user in the same environment.
 
-A successful check verifies read access to both collections, not write permission. Report a write rejection accurately. This workflow requires approved shell execution and HTTPS access to `api.calltrackingmetrics.com`; the skill cannot override Claude Code's permission policy. A custom connector's `whoami` or `configure_numbers` is not a substitute.
+A successful check verifies read access, not write permission. Report write rejections accurately. This workflow requires approved helper execution and HTTPS access to `api.calltrackingmetrics.com`. A custom connector's `whoami` or `configure_numbers` is not a substitute for this helper's target-association operation.
 
 ## Example task
 

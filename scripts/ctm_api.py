@@ -2,6 +2,7 @@
 """Single-account CTM target association helper. Python 3, macOS/Linux."""
 import argparse
 import base64
+import binascii
 import getpass
 import json
 import os
@@ -29,6 +30,20 @@ def validate_config(value):
         raise Problem("Configuration has an invalid account ID.")
     if value.get("region") not in ("US", "CA", "E164"):
         raise Problem("Configuration region must be US, CA, or E164.")
+    if "authorization" in value:
+        if "api_key" in value or "api_secret" in value:
+            raise Problem("Provide either Basic authorization or a key/secret pair, not both.")
+        header = value["authorization"]
+        if not isinstance(header, str) or not re.fullmatch(r"Basic [A-Za-z0-9+/]+={0,2}", header):
+            raise Problem("Authorization must be a complete Basic header without whitespace or newlines in its token.")
+        try:
+            decoded = base64.b64decode(header[6:], validate=True).decode("utf-8")
+            key, separator, secret = decoded.partition(":")
+            if not separator or not key or not secret or any(c.isspace() for c in decoded):
+                raise ValueError()
+        except (ValueError, UnicodeError, binascii.Error):
+            raise Problem("Basic authorization must encode a nonempty API key:secret pair.") from None
+        return value
     for field in ("api_key", "api_secret"):
         item = value.get(field)
         if not isinstance(item, str) or not item or any(c.isspace() for c in item):
@@ -36,6 +51,27 @@ def validate_config(value):
     if ":" in value["api_key"]:
         raise Problem("Use the API key field, not an encoded Basic header or key:secret pair.")
     return value
+
+
+def load_environment(environ=None):
+    """Read only the explicitly documented variables; never persist or fall back."""
+    env = os.environ if environ is None else environ
+    value = {"account_id": env.get("CTM_ACCOUNT_ID"), "region": env.get("CTM_REGION")}
+    if "CTM_AUTHORIZATION" in env:
+        value["authorization"] = env["CTM_AUTHORIZATION"]
+    if "CTM_API_KEY" in env:
+        value["api_key"] = env["CTM_API_KEY"]
+    if "CTM_API_SECRET" in env:
+        value["api_secret"] = env["CTM_API_SECRET"]
+    return validate_config(value)
+
+
+def load_credentials(source):
+    if source == "env":
+        return load_environment()
+    if source == "file":
+        return load_config()
+    raise Problem("Unknown credential source.")
 
 
 def load_config(path=CONFIG):
@@ -106,8 +142,11 @@ class Client:
         if expected_account is not None and str(expected_account) != self.account:
             raise Problem("Requested account differs from configured account. No API request was made.")
         self.base = ORIGIN + "/api/v1/accounts/" + self.account
-        token = base64.b64encode((config["api_key"] + ":" + config["api_secret"]).encode()).decode()
-        self.authorization = "Basic " + token
+        if "authorization" in config:
+            self.authorization = config["authorization"]
+        else:
+            token = base64.b64encode((config["api_key"] + ":" + config["api_secret"]).encode()).decode()
+            self.authorization = "Basic " + token
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def safe_url(self, url, expected_path=None):
@@ -212,6 +251,8 @@ class Client:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--credentials-source", choices=("file", "env"), default="file",
+                        help="Explicit source; default file. Env never reads or writes the config file.")
     parser.add_argument("--account-id", help="Require this account to match the saved configuration")
     sub = parser.add_subparsers(dest="command", required=True)
     setup_parser = sub.add_parser("setup", help="Run yourself in a terminal; credentials are hidden")
@@ -229,9 +270,11 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "setup":
+            if args.credentials_source != "file":
+                raise Problem("Environment mode needs no setup. Supply variables through your existing provider and run check.")
             result = setup(args)
         else:
-            client = Client(load_config(), args.account_id)
+            client = Client(load_credentials(args.credentials_source), args.account_id)
             if args.command == "check":
                 for collection in ("numbers", "target_numbers"):
                     body = client.request(client.base + "/" + collection + "?page=1&per_page=10")

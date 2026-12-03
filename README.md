@@ -13,7 +13,7 @@ Have these ready:
 - Claude Code installed and signed in.
 - Python **3.9 or newer** and Git.
 - Your numeric CTM account ID.
-- Your CTM **API key** and **API secret**, supplied by your CTM administrator.
+- An existing approved method that supplies CTM authentication and account ID, or your CTM **API key** and **API secret** for guided setup.
 - Permission to read tracking/target numbers and add target associations.
 
 Check the installed tools in your terminal:
@@ -50,7 +50,47 @@ python3 scripts/ctm_api.py --help
 
 You should see the commands `setup`, `check`, `list`, `show`, and `add`.
 
-## 3. Store your credentials once
+## 3. Choose your credential path
+
+| Your situation | Use |
+| --- | --- |
+| You already have a way to store and supply the account ID and credentials | **Path A:** keep that method; skip interactive setup and do not create a duplicate credential file. |
+| You need this skill to store credentials for you | **Path B:** use the guided local setup below. |
+
+### Path A: Use your existing credential method
+
+Have your approved provider or wrapper supply these environment variables to the helper process:
+
+| Variable | Required value |
+| --- | --- |
+| `CTM_ACCOUNT_ID` | Numeric CTM account ID |
+| `CTM_REGION` | `US`, `CA`, or `E164` |
+| `CTM_API_KEY` and `CTM_API_SECRET` | Separate key and secret; use both, or use the header alternative below |
+| `CTM_AUTHORIZATION` | Alternative to the pair: the complete `Basic <base64(key:secret)>` header |
+
+Provide exactly one authentication representation. A raw API key alone, bare base64 token, or storage label is insufficient. Complete Basic headers are used without re-encoding.
+
+Run the following **through the existing provider**, or in a process that already inherits these variables:
+
+```bash
+python3 scripts/ctm_api.py --credentials-source env check
+```
+
+No `setup` command or new config file is needed. The helper does not modify your existing store. If your provider uses other variable names, map them to these names inside your existing wrapper; do not paste secrets into chat or command-line arguments. If a variable set is unused, remove it from the helper's environment rather than leaving empty values.
+
+A secret manager, Keychain, dotenv file, or MCP connection is not automatically readable just because it exists. Your documented launcher must supply the variables to the helper. Ask your administrator for that invocation if needed. Do not guess or search stores.
+
+Use `--credentials-source env` **before the subcommand on every call**, including `check`, `list`, `show`, and `add`. If credentials are injected per command, use the provider on every call as well. Missing environment values cause an error; the helper does not fall back to a local file.
+
+Tell Claude which route to use:
+
+```text
+Use ctm-assign-target-numbers with the existing credential method and --credentials-source env for every helper call. Do not run setup or create a credential file. The approved provider invocation is [describe your existing launcher, without secrets].
+```
+
+Continue with step 4, using the environment-mode command.
+
+### Path B: Store your credentials with guided setup
 
 From the skill folder, run:
 
@@ -89,11 +129,17 @@ Setup reports `"status": "configured"`. That means the file was saved; it does n
 
 ## 4. Check the connection
 
-In the same terminal, run:
+Run the check for your selected path:
 
 ```bash
+# Path A: through your existing provider or prepared environment
+python3 scripts/ctm_api.py --credentials-source env check
+
+# Path B: local config file (default)
 python3 scripts/ctm_api.py check
 ```
+
+Run only the command matching your path. To require a specific account, add `--account-id YOUR_ACCOUNT_ID` before `check`; it must match the selected source. Neither mode silently falls back to the other.
 
 A successful response resembles this example:
 
@@ -111,9 +157,9 @@ Your actual account ID will appear instead of the example.
 
 Confirm that it is the account you intend to manage. The check only reads tracking and target inventories. It does not modify numbers or prove write permission.
 
-The helper reads its config file on every run. **No environment exports, Keychain labels, MCP configuration, or app restart are needed after credential setup.**
+**Path B:** the helper reads its config file on every run; no environment exports or app restart are needed. **Path A:** the variables must reach every helper process. Exporting variables in another terminal does not update a running Claude session. Use the existing provider for each helper call, or launch Claude from the environment your provider prepared. Never print variables to verify secrets.
 
-Setup and Claude Code must run as the **same OS user in the same environment**. A container or remote session cannot automatically read a config file created on your laptop.
+For file mode, setup and Claude Code must run as the **same OS user in the same environment**. For environment mode, the provider must be available where the helper executes. A container or remote session cannot automatically read a config file created on your laptop.
 
 ## 5. Open Claude Code and run a dry run
 
@@ -132,7 +178,7 @@ In the Claude conversation, invoke the skill:
 Then ask for a preview using your actual numbers:
 
 ```text
-Dry run only: resolve tracking number YOUR_TRACKING_NUMBER and target number YOUR_TARGET_NUMBER in my configured account. Show the planned association without making changes.
+Using my selected credential path, dry run only: resolve tracking number YOUR_TRACKING_NUMBER and target number YOUR_TARGET_NUMBER in my configured account. Show the planned association without making changes.
 ```
 
 Replace both placeholders with phone numbers. Do not use API IDs; finding those is the skill's job.
@@ -186,15 +232,16 @@ All rows must use the same configured account. This version does not switch acco
 | `python3`, `git`, or `claude` is not found | Install the missing tool through your approved process. Python must be 3.9+. |
 | Claude does not recognize the skill | Confirm `~/.claude/skills/ctm-assign-target-numbers/SKILL.md` exists, including the helper folder. Start a new Claude Code session if the installed skill is not yet listed. |
 | `scripts/ctm_api.py` cannot be found | Run `cd "$HOME/.claude/skills/ctm-assign-target-numbers"` before the terminal commands. |
-| “CTM is not configured” | Run setup under the same OS user and on the same machine/container where the helper runs. |
+| Missing credentials | Path A: supply the documented variables through the existing provider. Path B: run setup under the same OS user/environment. Do not switch sources automatically. |
+| Both header and key/secret variables are present | Supply only one representation to the helper; remove the unused variables, including empty ones. |
 | Setup refuses to run interactively | Run it yourself in a terminal, not through an assistant tool or piped input. |
 | Account mismatch | Correct the account in the request. The helper rejects mismatches before making API requests. |
-| HTTP 401 or 403 | Check the separate API key/secret and account permissions with your CTM administrator. Replace incorrect credentials by rerunning setup. |
+| HTTP 401 or 403 | Check the separate API key/secret and account permissions with your CTM administrator. Replace incorrect credentials in your existing provider for Path A, or rerun setup for Path B. |
 | Config permission/ownership error | Have the file ownership corrected for your OS user and ensure file mode 600, or rerun setup. Do not print the file contents while troubleshooting. |
 | Check passes but the update fails | The credential may have read access without permission to add associations. Review the returned error with your administrator. |
 | No matching target or tracking number | Confirm both records already exist in the configured account and check the full phone numbers/country context. |
 | `unknown_outcome` or `not_verified` after a write | Stop and inspect the saved association before retrying. A failed response alone does not prove no change occurred. |
-| Claude tries Keychain or a CTM MCP connector | Tell it to follow this skill's bundled `scripts/ctm_api.py` workflow. Those stores are not used by this version. |
+| Claude tries Keychain or a CTM MCP connector | Tell it to follow this skill's bundled `scripts/ctm_api.py` workflow. Path A can use an approved provider to inject variables, but the helper does not discover those stores or extract connector tokens. |
 | Helper execution or network access is blocked | Obtain the required approval through your normal policy. Do not bypass the block. |
 
 ## Update the installed skill
@@ -207,11 +254,11 @@ git -C "$HOME/.claude/skills/ctm-assign-target-numbers" pull --ff-only
 
 If Git reports local changes or a conflict, stop and review them rather than discarding them.
 
-Credentials remain in the separate config file. Updating the skill does not require entering them again. After updating, rerun the connection check and a dry run before a live update.
+Credentials remain in your existing provider (Path A) or the separate config file (Path B). Updating the skill does not require entering them again. After updating, rerun the connection check and a dry run before a live update.
 
 ## Replace or remove credentials
 
-To replace the saved credentials, rerun step 3 and confirm replacement at the terminal prompt.
+For Path A, rotate or remove credentials through your existing provider; the skill stores no copy. For Path B, rerun step 3 Path B and confirm replacement at the terminal prompt.
 
 Deleting the skill folder does **not** remove credentials. To remove the stored credentials, delete the exact `~/.config/ctm-target-numbers/config.json` file yourself. Revoke the credential in CTM as well if it should no longer be usable.
 

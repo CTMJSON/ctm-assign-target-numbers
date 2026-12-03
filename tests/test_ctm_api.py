@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("ctm_api", Path(__file__).parents[1] / "scripts" / "ctm_api.py")
 api = importlib.util.module_from_spec(spec)
@@ -15,6 +16,50 @@ def config():
 
 
 class HelperTests(unittest.TestCase):
+    def test_environment_pair(self):
+        env = {"CTM_ACCOUNT_ID": "12345", "CTM_REGION": "US", "CTM_API_KEY": "fake-key", "CTM_API_SECRET": "fake-secret"}
+        self.assertEqual(api.load_environment(env), config())
+        self.assertEqual(api.Client(api.load_environment(env)).authorization, "Basic ZmFrZS1rZXk6ZmFrZS1zZWNyZXQ=")
+
+    def test_environment_header_not_double_encoded(self):
+        header = "Basic ZmFrZS1rZXk6ZmFrZS1zZWNyZXQ="
+        value = api.load_environment({"CTM_ACCOUNT_ID": "12345", "CTM_REGION": "US", "CTM_AUTHORIZATION": header})
+        self.assertEqual(api.Client(value).authorization, header)
+
+    def test_environment_rejects_missing_and_ambiguous(self):
+        base = {"CTM_ACCOUNT_ID": "12345", "CTM_REGION": "US", "CTM_API_KEY": "fake-key", "CTM_API_SECRET": "fake-secret"}
+        for key in base:
+            with self.assertRaises(api.Problem):
+                api.load_environment({k:v for k,v in base.items() if k != key})
+        with self.assertRaises(api.Problem):
+            api.load_environment(dict(base, CTM_AUTHORIZATION="Basic ZmFrZTpmYWtl"))
+
+    def test_invalid_headers_rejected_without_secret_output(self):
+        for header in ["Bearer secret", "ZmFrZTpmYWtl", "Basic !!!", "Basic ZmFrZQ==", "Basic OmZha2U=", "Basic ZmFrZTpmYWtl\r\nInjected: yes"]:
+            with self.assertRaises(api.Problem) as caught:
+                api.load_environment({"CTM_ACCOUNT_ID": "12345", "CTM_REGION": "US", "CTM_AUTHORIZATION": header})
+            self.assertNotIn(header, str(caught.exception))
+
+    def test_environment_does_not_read_or_write_file(self):
+        env = {"CTM_ACCOUNT_ID": "12345", "CTM_REGION": "US", "CTM_API_KEY": "fake-key", "CTM_API_SECRET": "fake-secret"}
+        with patch.dict(os.environ, env, clear=True), patch.object(api, "load_config") as read, patch.object(api, "save_config") as write:
+            self.assertEqual(api.load_credentials("env"), config())
+            read.assert_not_called()
+            write.assert_not_called()
+        with patch.dict(os.environ, {}, clear=True), patch.object(api, "load_config") as read:
+            with self.assertRaises(api.Problem):
+                api.load_credentials("env")
+            read.assert_not_called()
+
+    def test_file_source_ignores_environment(self):
+        with patch.dict(os.environ, {"CTM_ACCOUNT_ID": "999"}, clear=True), patch.object(api, "load_config", return_value=config()):
+            self.assertEqual(api.load_credentials("file"), config())
+
+    def test_env_account_mismatch(self):
+        env = {"CTM_ACCOUNT_ID": "12345", "CTM_REGION": "US", "CTM_API_KEY": "fake-key", "CTM_API_SECRET": "fake-secret"}
+        with self.assertRaises(api.Problem):
+            api.Client(api.load_environment(env), "999")
+
     def test_roundtrip_private_file(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "ctm" / "config.json"
