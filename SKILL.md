@@ -11,32 +11,66 @@ Resolve both sides from the specified CTM account, then use the target-number ad
 
 This operation associates a DNI target number with a tracking number. It does not set the receiving/forwarding destination for calls. Preserve existing target associations. Never remove targets, create missing target records, purchase numbers, or alter call routing as part of this workflow. If the user means call forwarding or replacement of all targets, clarify the intended operation before writing.
 
+## User experience
+
+For a straightforward single mapping, give one short acknowledgment, perform the checks, then report the result in two or three sentences. Do not narrate reading this skill, credential-label discovery, each GET, pagination, or routine recovery. Give a brief progress update only if the task takes more than about a minute or a blocker needs user input. Quiet execution means retaining validation and an audit trail, not hiding errors or uncertainty.
+
+Keep full API IDs, page counts, HTTP details, timestamps, and diagnostics in the execution record; show them only when requested or useful to resolve a problem. Do not expose stored credential labels or unrelated target associations in the normal reply.
+
 ## Inputs and authorization
 
 Obtain:
 
-- The account ID for every mapping; never infer the account solely from a phone number.
+- The account ID for every mapping, either supplied directly or resolved from a user-specified credential alias. Never infer the account solely from a phone number.
 - Tracking-number/target-number pairs, provided individually or as a table/CSV with `account_id,tracking_number,target_number` columns. A single explicitly supplied account may apply to all rows.
-- Country/region context for numbers without an international prefix. Use an explicitly supplied US/Canada default for ten-digit NANP numbers; otherwise ask when country is ambiguous.
-- Credentials already configured in the environment: `CTM_AUTHORIZATION` containing the complete `Basic BASE64_VALUE` header, or `CTM_API_KEY` and `CTM_API_SECRET` to construct Basic authentication in memory.
+- Country/region context for numbers without an international prefix. Reuse a previously confirmed account-specific region or the user's explicit region; ask only when no reliable context exists. Do not infer a region from phone punctuation alone.
+- Credentials already configured in the environment or an authorized local secret store such as macOS Keychain. Prefer the credential source named by the user. Otherwise use `CTM_AUTHORIZATION` or `CTM_API_KEY` and `CTM_API_SECRET`, then a configured CTM secret-store adapter.
 
 Keep phone numbers as strings, including leading zeros and `+`. Do not put credentials in the skill, reports, source files, logs, command history, or generated examples. Do not request that the user paste secrets into chat; request secure environment configuration if absent. Disable verbose HTTP tracing. Never forward credentials to a different host or follow redirects automatically.
 
 Treat a request to add/update the supplied mappings as authorization to execute after validation. A request to reconcile, preview, or dry-run authorizes GET requests only. Do not ask for repeated approval for an already authorized add operation. Creating this skill does not authorize running it against a live account.
 
+## 0. Resolve the stored credential once
+
+Separate the requested account ID from the storage label. For example, a request for `ctm_12345` may refer to a credential stored as `examplecompany_12345`; the labels need not be identical. These are illustrative placeholders, not stored defaults.
+
+1. Use the existing environment's documented CTM credential configuration or secret-store adapter. Try the requested alias exactly.
+2. If absent, inspect only CTM credential metadata for an exact account-ID field or a delimiter-bounded numeric suffix matching the requested ID. Never match `12345` to `123456`, dump the entire keychain, retrieve unrelated secrets, or probe every credential.
+3. If exactly one candidate exists, retrieve its secret directly into the HTTP process's memory. On macOS, capture the keychain subprocess output internally; do not run a secret-printing command as a visible tool call.
+4. If several candidates exist, use a configured preferred entry or ask which candidate to use. If none exists, ask the user to configure the credential securely. Do not request a pasted secret.
+5. Validate the chosen credential through the first account-scoped inventory GET. Successful authentication alone does not prove the intended account: also validate the account-scoped path and record account identity where returned. An agency credential may legitimately access several accounts. Do not invent a separate account-discovery endpoint or change the requested account based on a display label.
+6. Reuse the resolved credential in memory for the run. Do not persist new credentials or alias mappings without user instruction.
+
+Construct the Authorization header according to the stored format:
+
+| Stored representation | Handling |
+| --- | --- |
+| Complete `Basic <token>` header | Preserve the token; do not encode again. |
+| Bare token explicitly documented as pre-encoded Basic credentials | Prefix `Basic ` once; do not base64-encode again. |
+| Separate API key and API secret | Base64-encode UTF-8 `key:secret` once and prefix `Basic `. |
+| Unknown raw string, JSON blob, or ambiguous format | Inspect the adapter's documented schema; do not guess or try multiple encodings against the API. |
+
+Reject embedded CR/LF in credential fields and headers. Never log secret values or decoded Basic contents. Reuse a known-working adapter instead of writing a new keychain integration each run. If no safe secret-store interface is available, report that prerequisite.
+
 ## 1. Fetch account inventories
 
-Use HTTPS with base `https://api.calltrackingmetrics.com/api/v1` and the Authorization header.
+Use HTTPS with base `https://api.calltrackingmetrics.com/api/v1` and the Authorization header. Build the account base once as `https://api.calltrackingmetrics.com/api/v1/accounts/{account_id}`. Append collection names to that base; never drop `/api/v1/accounts/{account_id}` while joining paths.
+
+Start list requests with explicit `page=1&per_page=100` and `Accept: application/json`. Example: `https://api.calltrackingmetrics.com/api/v1/accounts/12345/numbers?page=1&per_page=100`. Use a URL/query builder, not string manipulation that can lose path segments. The account in this example is a placeholder.
 
 | Purpose | Method and path | Response |
 | --- | --- | --- |
-| Tracking inventory | `GET /accounts/{account_id}/numbers` | `numbers[]` |
-| Target inventory | `GET /accounts/{account_id}/target_numbers` | `numbers[]` |
+| Tracking inventory | `GET /accounts/{account_id}/numbers?page=1&per_page=100` | `numbers[]` |
+| Target inventory | `GET /accounts/{account_id}/target_numbers?page=1&per_page=100` | `numbers[]` |
 | Fresh tracking detail | `GET /accounts/{account_id}/numbers/{tracking_id}` | Tracking object |
 | Fresh target detail | `GET /accounts/{account_id}/target_numbers/{target_id}` | Target object |
 | Add association | `POST /accounts/{account_id}/numbers/{tracking_id}/target_numbers/{target_id}/add` | `status`, `target_number` |
 
-Fetch every inventory page before determining uniqueness or declaring no match. Follow `next_page` until null; it may be a relative path or absolute URL. Resolve relative paths against the API origin. Before every follow-up, require HTTPS, the exact `api.calltrackingmetrics.com` host, no embedded credentials, and the same account and collection path. Stop on repeated page URLs, malformed responses, or pagination failure; never treat a partial inventory as complete. Deduplicate records by API ID across pages.
+Fetch every inventory page before determining uniqueness or declaring no match. Follow `next_page` until null. Resolve it with a standard URL resolver against the current response URL: absolute URLs remain intact, root-relative paths resolve from the origin, and query-only references retain the current collection path. Never prepend the account base to an already absolute or root-relative link. Before every follow-up, require HTTPS, the exact `api.calltrackingmetrics.com` host, no embedded credentials, and the same account and collection path. Stop on repeated page URLs, malformed responses, or pagination failure; never treat a partial inventory as complete. Deduplicate records by API ID across pages.
+
+Treat the response's actual `per_page` and `next_page` as authoritative; do not stop simply because a page contains fewer than 100 rows. Current source accepts discrete page sizes 10, 25, 50, 100, 500, and 1000; unsupported sizes fall back to the endpoint default. Use 100 for this workflow, not as a claimed universal maximum.
+
+If the first request returns 404, inspect the sanitized final URL against the documented account-scoped path and repair a construction error once if found. Do not try a series of guessed endpoints, remove the account segment, or assume that 404 proves a page parameter is mandatory. Current pagination code defaults an omitted page to 1. If the correctly constructed request still fails, stop and report the HTTP status and sanitized path.
 
 Both list endpoints support `number`, but their implementation uses substring matching. Do not assume a filtered response is an exact match. Prefer complete unfiltered inventories for batches; if using a filter for a single pair, URL-encode it and still paginate and exact-match the candidates.
 
@@ -56,7 +90,7 @@ Build separate maps of canonical phone → distinct API IDs for tracking and tar
 
 Deduplicate identical account/tracking-ID/target-ID pairs. If one tracking number appears with several different targets, proceed only when the input clearly requests multiple additions; otherwise flag the rows for clarification.
 
-Produce a reconciliation table before writes:
+Build a reconciliation record before writes. For an authorized, unambiguous single mapping, keep it in the execution record and proceed without a separate preview message or confirmation. Show the table for dry runs, batches, ambiguity, or an explicit request for details:
 
 | Row | Account | Tracking number | TPN ID | Target number | Target ID | Planned result |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -91,7 +125,11 @@ Process writes sequentially with bounded timeouts. Honor `Retry-After` for rate 
 
 Maintain a per-row journal with account, original and normalized phones, resolved IDs, whether the association existed before, HTTP/application result, UTC timestamp, and verification result. Exclude credentials and unnecessary account data. Report partial completion explicitly; never call the batch successful merely because the final request succeeded.
 
-Return the completed reconciliation table and counts for added/verified, already assigned, skipped, failed, and unknown outcomes. Include actionable reasons for unresolved rows. Distinguish API association verification from browser/DNI testing.
+For one successful mapping, reply: “Added target **{target_phone}** to tracking number **{tracking_phone}** in **{account_name_or_id}** and verified the saved association. Website/DNI behavior was not tested.”
+
+If already assigned, say “That target is already assigned to the tracking number; no change was needed.” If the POST outcome is uncertain but readback confirms the association, say it is present and verified without claiming a new addition. For a blocker, state the specific missing input or failure and whether any change was made.
+
+For batches, return a compact result table and counts for added/verified, already assigned, skipped, failed, and unknown outcomes. Include actionable reasons for unresolved rows. Provide the detailed journal only when requested. Keep account display names optional; never make an extra discovery request solely to decorate the success message.
 
 ## Example task
 
@@ -101,11 +139,12 @@ For a preview, use the same request with “dry run only.” These sample number
 
 ## Implementation references
 
-Reviewed 2026-12-02 in `calltracking/phonetrac`:
+Core endpoint behavior reviewed 2026-12-02; pagination rechecked 2026-12-03 in `calltracking/phonetrac`:
 
 - [Tracking lookup and response fields](https://github.com/calltracking/phonetrac/blob/master/app/controllers/api/v1/numbers_controller.rb): `index`, `show`, `show_number`.
 - [Target lookup, association behavior, and response fields](https://github.com/calltracking/phonetrac/blob/master/app/controllers/api/v1/target_numbers_controller.rb): `index`, `show`, `add`, `show_number`.
 - [Routes](https://github.com/calltracking/phonetrac/blob/master/config/routes/api_v1_accounts_numbers.rb).
-- [Pagination](https://github.com/calltracking/phonetrac/blob/master/app/controllers/application_controller.rb): `paginated`.
+- [Pagination](https://github.com/calltracking/phonetrac/blob/master/app/controllers/application_controller.rb): `pagination`, `paginated`.
+- [Accepted page sizes](https://github.com/calltracking/phonetrac/blob/master/app/modules/ctm/pagination.rb): `page_size`.
 
 Use these as provenance, not as a runtime dependency. If live API response shapes differ, stop and inspect before writing; do not invent replacement field names or endpoints.
